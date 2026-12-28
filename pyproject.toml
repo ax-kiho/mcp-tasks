@@ -1,0 +1,26 @@
+[project]
+name = "mcp-tasks"
+version = "0.1.0"
+description = "Asynchronous arXiv paper analysis with LangGraph and MCP Tasks"
+readme = "README.md"
+authors = [
+    { name = "ax-kiho", email = "kh.kim@aifrica.co.kr" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "arxiv>=4.1.1",
+    "fastmcp[tasks]>=4,<5",
+    "langchain[mcp]>=1.7.1,<2",
+    "langchain-core>=1.9.7,<2",
+    "langchain-openai>=1.8.11",
+    "langgraph>=1.3.6",
+    "langgraph-cli[inmem]>=0.5.2",
+    "langgraph-sdk>=0.4.17",
+    "mcp>=2.4.1,<3",
+    "pydantic>=2,<3",
+    "python-dotenv>=1.2.5",
+]
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
