@@ -77,15 +77,13 @@ uv run langgraph dev
 - **일반 결과**는 어댑터가 LangChain 형식으로 변환합니다. 미들웨어는 이 응답을 그대로 전달합니다.
 - **작업 접수 응답**(`resultType: "task"`)에는 서버의 `TasksExtension`이 생성한 작업 ID(`taskId`)와 상태(`status`)가 포함됩니다. 에이전트는 작업 시작을 안내하고 다른 요청을 처리할 수 있습니다.
 
-현재 `MCPAdapter`의 호출 경로에서는 MCP SDK가 작업 접수 응답을 `UnexpectedClaimedResult` 예외에 담아 전달합니다. 미들웨어는 이 예외에 `ClientCreateTaskResult`가 담긴 경우에만 접수 응답을 대화 상태에 저장하고 `ToolMessage`로 모델에 전달합니다. 도구를 다시 호출하지 않습니다.
+미들웨어는 MCP SDK의 `UnexpectedClaimedResult` 예외에 담긴 작업 접수 응답(`ClientCreateTaskResult`)을 대화 상태에 저장하고 `ToolMessage`로 모델에 전달합니다.
 
-`TaskManager`는 대화 ID와 작업 ID를 기준으로 진행 중인 작업을 관리합니다. `asyncio` 백그라운드 작업에서 FastMCP의 `ToolTask.wait()`가 `tasks/get`을 주기적으로 호출합니다. 클라이언트는 전체 대기 시간에 제한을 두지 않습니다.
+`TaskManager`는 대화 ID와 작업 ID를 기준으로 진행 중인 작업을 관리합니다. 백그라운드에서 FastMCP의 `ToolTask.wait()`로 작업이 끝날 때까지 `tasks/get`을 주기적으로 호출합니다.
 
-사용자가 진행 상황을 물으면 `get_task_status`가 상태 정보만 반환합니다. 논문 분석이 완료되면 `TaskManager`가 `tasks/get` 응답의 `result`에서 검색 구문과 논문별 분석 결과를 받습니다.
+작업이 끝나면 완료 콜백이 결과를 대화 상태의 `jobs`에 저장하고, 작업 ID와 도구 이름, 상태, 결과를 XML 형식의 `HumanMessage`로 전달합니다. 이 알림은 Studio에서 사용자 메시지처럼 보일 수 있습니다.
 
-작업이 끝나면 완료 콜백이 결과를 `HumanMessage`에 담고 `add_notification_metadata()`로 출처(`mcp_task`), 작업 ID, 상태를 표시합니다. 이 메시지는 대화 기록에 저장되므로 Studio에서 사용자 메시지처럼 보일 수 있습니다.
-
-콜백은 같은 대화에 에이전트 실행을 예약합니다. 이미 답변을 생성 중이면 해당 답변이 끝난 뒤에 실행됩니다. 에이전트는 작업 결과와 현재 대화를 바탕으로 필요한 후속 도구를 호출하고 최종 답변을 생성합니다.
+에이전트는 작업 결과와 대화 내용을 바탕으로 최종 답변을 생성합니다. 다른 질문에 답변 중이면 해당 답변을 마친 뒤 분석 결과를 전달합니다.
 
 ```mermaid
 sequenceDiagram
@@ -134,7 +132,7 @@ sequenceDiagram
 
     TaskManager->>Server: tasks/get
     Server-->>TaskManager: completed (논문 정보와 분석 결과 포함)
-    TaskManager->>Agent: 작업 결과 알림을 같은 대화에 전달
+    TaskManager->>Agent: 분석 결과를 담은 XML 알림 전달
     Agent->>Model: 작업 결과를 포함한 대화 전달
     Model-->>Agent: 최종 답변 생성
     Agent-->>User: 최종 답변 전달
@@ -157,10 +155,20 @@ arXiv에서 제목 또는 초록에 검색 구문이 포함된 논문을 최초 
 
 ### 2. get_task_status
 
-현재 대화에서 지정한 작업 한 건의 진행 상황을 조회합니다.
+현재 대화에서 작업의 진행 상황을 조회합니다.
 
 | 파라미터 | 타입 | 설명 |
 | --- | --- | --- |
 | `task_id` | `string` | 작업 접수 시 반환된 작업 ID |
 
-작업 ID(`taskId`)와 상태(`status`)를 반환하고, 서버가 제공한 진행 메시지(`statusMessage`)가 있으면 함께 전달합니다. 예를 들어 `논문 초록 분석 중 (2/5)`는 검색된 논문 5편 중 두 번째 초록을 분석하고 있다는 뜻입니다. 완료된 작업을 조회해도 결과 본문은 포함되지 않습니다.
+작업 ID(`taskId`)와 상태(`status`)를 반환합니다. 서버가 진행 메시지(`statusMessage`)를 제공하면 `논문 초록 분석 중 (2/5)`처럼 현재 단계를 확인할 수 있습니다.
+
+### 3. get_task_result
+
+현재 대화에 저장된 작업 결과를 다시 조회합니다. MCP 서버를 다시 호출하지 않습니다.
+
+| 파라미터 | 타입 | 설명 |
+| --- | --- | --- |
+| `task_id` | `string` | 작업 접수 시 반환된 작업 ID |
+
+완료된 작업의 결과 본문 전체를 반환합니다. 진행 중이면 현재 상태를, 실패했으면 오류 내용을 안내합니다.
