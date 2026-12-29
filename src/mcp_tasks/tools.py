@@ -1,4 +1,5 @@
 import json
+from xml.etree import ElementTree as ET
 
 from fastmcp_tasks.client_models import ClientCreateTaskResult
 from langchain.agents.middleware import ToolCallRequest, wrap_tool_call
@@ -22,25 +23,38 @@ def result_text(result: dict) -> str:
     return json.dumps(result.get("structuredContent", content), ensure_ascii=False)
 
 
-async def on_completed(thread_id: str, job: Job) -> None:
-    task = job["task"]
-    task_id = task["taskId"]
-    result = task.get("result", {})
-    status = "failed" if result.get("isError") else task["status"]
-    body = (
-        result_text(result) if result else task.get("error", {}).get("message", status)
+def task_outcome(task: dict) -> tuple[str, str]:
+    status = task["status"]
+    if "result" in task:
+        result = task["result"]
+        return ("failed" if result.get("isError") else status), result_text(result)
+    return status, task.get("error", {}).get(
+        "message", f"현재 작업 상태는 {status}입니다."
     )
-    message = add_notification_metadata(
-        HumanMessage(
-            content=f"{job['tool']} 작업 결과 ({task_id}, {status})\n\n{body}"
-        ),
+
+
+def task_notification(job: Job) -> HumanMessage:
+    task_id = job["task"]["taskId"]
+    status, body = task_outcome(job["task"])
+    root = ET.Element("task-notification")
+    ET.SubElement(root, "task-id").text = task_id
+    ET.SubElement(root, "tool-name").text = job["tool"]
+    ET.SubElement(root, "status").text = status
+    ET.SubElement(root, "result" if status == "completed" else "error").text = body
+    ET.indent(root)
+    return add_notification_metadata(
+        HumanMessage(content=ET.tostring(root, encoding="unicode")),
         source="mcp_task",
-        data={"task_id": task_id, "status": status},
+        data={"task_id": task_id, "tool": job["tool"], "status": status},
     )
+
+
+async def on_completed(thread_id: str, job: Job) -> None:
+    task_id = job["task"]["taskId"]
     await get_client().runs.create(
         thread_id,
         "agent",
-        input={"messages": [message], "jobs": {task_id: job}},
+        input={"messages": [task_notification(job)], "jobs": {task_id: job}},
         multitask_strategy="enqueue",
     )
 
@@ -69,11 +83,7 @@ async def call_mcp_tool(request: ToolCallRequest, handler):
     return Command(update={"messages": [message], "jobs": {task_id: job}})
 
 
-@tool
-async def get_task_status(
-    task_id: str, runtime: ToolRuntime[None, State]
-) -> dict | ToolMessage:
-    """사용자가 진행 상황을 물을 때만 현재 대화의 작업 ID로 상태를 한 번 조회합니다."""
+def lookup_job(task_id: str, runtime: ToolRuntime[None, State]) -> Job | ToolMessage:
     job = runtime.state.get("jobs", {}).get(task_id)
     if job is None:
         return ToolMessage(
@@ -81,7 +91,32 @@ async def get_task_status(
             tool_call_id=runtime.tool_call_id,
             status="error",
         )
+    return job
+
+
+@tool
+async def get_task_status(
+    task_id: str, runtime: ToolRuntime[None, State]
+) -> dict | ToolMessage:
+    """사용자가 진행 상황을 물을 때만 현재 대화의 작업 ID로 상태를 한 번 조회합니다."""
+    job = lookup_job(task_id, runtime)
+    if isinstance(job, ToolMessage):
+        return job
     task = (await client.refresh(job))["task"]
     return {
         key: task[key] for key in ("taskId", "status", "statusMessage") if key in task
     }
+
+
+@tool
+def get_task_result(
+    task_id: str, runtime: ToolRuntime[None, State]
+) -> str | ToolMessage:
+    """현재 대화에서 완료된 작업의 결과 원문을 작업 ID로 다시 조회합니다."""
+    job = lookup_job(task_id, runtime)
+    if isinstance(job, ToolMessage):
+        return job
+    status, body = task_outcome(job["task"])
+    if status == "completed":
+        return body
+    return ToolMessage(content=body, tool_call_id=runtime.tool_call_id, status="error")
