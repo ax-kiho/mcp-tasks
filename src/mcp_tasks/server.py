@@ -34,6 +34,7 @@ async def research_papers(
 ) -> dict:
     """arXiv에서 최신 논문을 검색하고 초록을 한국어로 분석해 논문 링크와 함께 반환합니다."""
     await progress.set_message("arXiv 논문 검색 중")
+    await asyncio.sleep(30)
     search = arxiv.Search(
         query=f'ti:"{query}" OR abs:"{query}"',
         max_results=max_results,
@@ -50,6 +51,7 @@ async def research_papers(
     await progress.set_total(len(papers))
     for index, paper in enumerate(papers, start=1):
         await progress.set_message(f"논문 초록 분석 중 ({index}/{len(papers)})")
+        await asyncio.sleep(5)
         response = await model.ainvoke(
             [
                 ("system", SUMMARY_PROMPT),
